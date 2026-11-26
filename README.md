@@ -2395,3 +2395,46 @@ Résultat observé le 26 novembre 2026 : 6 tests exécutés, 6 réussis, 0 éche
   par les tests d'intégration TCP.
 - Les enveloppes générées servent au cadrage ; leur HMAC n'est pas vérifié
   dans ce fichier.
+
+  ## 29. TP 02 - Garanties du canal protégé
+
+### Objectif
+
+Vérifier, sans réseau, l'utilisation des outils cryptographiques de la
+partie 3 : ECDH, HKDF, AES-256-CBC, HMAC-SHA-256 et séquences.
+
+### Fichier de tests
+
+`test/unit-protected-channel.test.js`
+
+### Cas vérifiés
+
+| Test | Résultat attendu |
+|---|---|
+| Secrets ECDH du client et du serveur | Identiques |
+| Clés HKDF des deux côtés | Identiques, clé AES différente de la clé HMAC |
+| Protection puis ouverture d'un `client-send` | L'objet retrouvé est identique à l'objet initial |
+| Deux protections du même message | IV et texte chiffré différents |
+| Modification de l'IV, du chiffré ou du HMAC | Refus avec `HMAC invalide` |
+| Modification de la séquence | Refus avec `HMAC invalide` |
+| Rejeu d'une enveloppe acceptée | Refus avec `Séquence invalide` |
+
+Pour chaque enveloppe refusée, une fake Sinon vérifie que le traitement
+de la commande n'est pas appelé et que l'historique reste vide.
+Pour le rejeu, le message n'est enregistré qu'une seule fois.
+
+### Exécution
+
+```bash
+npx mocha test/unit-protected-channel.test.js
+```
+
+Résultat observé le 26 novembre 2026 : 9 tests exécutés, 9 réussis, 0 échec.
+
+### Limites
+
+- Les tests reproduisent l'ordre de réception HMAC, séquence, commande
+  dans une fonction de test. Ils ne remplacent pas les tests d'intégration
+  avec le vrai serveur.
+- Ils vérifient l'utilisation des fonctions de `src/common/crypto.js`,
+  pas l'implémentation d'AES de Node.js.
