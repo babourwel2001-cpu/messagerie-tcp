@@ -184,6 +184,31 @@ class ClientTest {
     return this;
   }
 
+  // Négociation, inscription puis authentification : le client est prêt à utiliser la messagerie.
+  async ouvrirSession(motDePasse = `motdepasse-${this.nom}`) {
+    await this.negocier();
+
+    const inscription = await this.demander(
+      { action: "register", name: this.nom, password: motDePasse },
+      "auth-result",
+    );
+
+    if (!inscription.ok) {
+      throw new Error(`${this.nom} : inscription refusée (${inscription.code}).`);
+    }
+
+    const connexion = await this.demander(
+      { action: "auth", name: this.nom, password: motDePasse },
+      "auth-result",
+    );
+
+    if (!connexion.ok) {
+      throw new Error(`${this.nom} : authentification refusée (${connexion.code}).`);
+    }
+
+    return this;
+  }
+
   // Envoie un message applicatif chiffré, authentifié et numéroté.
   envoyer(message) {
     if (this.cles === null) {
