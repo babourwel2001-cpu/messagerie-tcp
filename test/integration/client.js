@@ -1,3 +1,11 @@
+// Client de test : se connecte au port attribué, négocie le canal protégé avec le vrai
+// protocole (ECDH, HKDF, enveloppes avec HMAC et séquence), envoie des requêtes et attend
+// des réponses PRÉCISES, jamais « un peu de temps ».
+//
+// Règles :
+//  - chaque attente a une durée maximale et un message d'erreur qui dit ce qui était attendu
+//    et ce qui est arrivé à la place ;
+//  - aucune connexion ni minuterie ne reste ouverte : fermer() / verifierRienOuvert().
 const net = require("node:net");
 
 const {
@@ -225,6 +233,25 @@ class ClientTest {
       JSON.stringify(message),
     );
 
+    this.socket.write(encoderEnveloppe(enveloppe));
+  }
+
+  // Fabrique l'enveloppe d'un message (chiffrée, authentifiée, numérotée) SANS l'envoyer.
+  // Sert aux tests qui altèrent ou rejouent une enveloppe.
+  preparer(message) {
+    this.sequenceEnvoi += 1;
+
+    return creerEnveloppe(
+      this.cles,
+      this.nom,
+      "server",
+      this.sequenceEnvoi,
+      JSON.stringify(message),
+    );
+  }
+
+  // Écrit une enveloppe telle quelle sur la socket.
+  ecrireEnveloppe(enveloppe) {
     this.socket.write(encoderEnveloppe(enveloppe));
   }
 

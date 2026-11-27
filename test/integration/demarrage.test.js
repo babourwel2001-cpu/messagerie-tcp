@@ -25,8 +25,8 @@ describe("Clients de test sur le serveur TCP", function () {
   });
 
   afterEach(async function () {
-    await server.arreter();
-    verifierRienOuvert();
+    await server.arreter(); // ferme les connexions, le port et la base
+    verifierRienOuvert(); // échoue si un client ou une minuterie de test reste ouvert
   });
 
   async function client(nom) {
