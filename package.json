@@ -12,6 +12,7 @@
     "yargs": "17.7.2"
   },
   "devDependencies": {
+    "fast-check": "^4.11.0",
     "mocha": "^10.8.2",
     "sinon": "^22.1.0"
   }

@@ -2302,3 +2302,139 @@ Ces tests vérifient les fonctions de manière isolée ainsi que la
 persistance SQLite. Ils ne remplacent pas les tests d’intégration
 TCP, qui vérifieront les échanges réels entre plusieurs clients
 et le serveur.
+
+---
+
+## 27. Partie 5 - Cadrage TCP, canal protégé et scénarios complets
+
+### Objectif
+
+La partie 5 complète la campagne de tests de la partie 4. Elle vérifie
+comment les fonctions coopèrent lorsque les messages sont encodés,
+protégés et échangés sur TCP : reconstitution des messages, canal protégé,
+scénarios avec de vrais clients, erreurs, délais et couverture.
+
+Les tests de la partie 4 sont conservés. Les nouveaux tests sont ajoutés
+dans d'autres fichiers `*.test.js`, lancés avec `npm test`.
+
+### Répartition du travail
+
+| Branche | Travaux pratiques | Contenu |
+|---|---|---|
+| `partie5-cadrage-canal` | TP 01 et TP 02 | Reconstitution des messages TCP, fast-check, canal protégé |
+| `partie5-integration-tcp` | TP 03 à TP 06 | Serveur testable, clients TCP, scénarios complets, erreurs, délais, couverture c8 |
+
+Le TP 07 (livraison de la campagne et mise à jour du README) est réalisé en commun.
+
+### Dépendance ajoutée
+
+```bash
+npm install --save-dev fast-check
+```
+
+## 28. TP 01 - Reconstitution des enveloppes TCP
+
+### Problème
+
+TCP transporte un flux d'octets. Un événement `data` peut contenir
+une enveloppe complète, un fragment, ou plusieurs enveloppes regroupées.
+Un `JSON.parse()` appliqué directement à chaque morceau échouerait
+lorsque l'enveloppe arrive en plusieurs parties.
+
+### Mécanisme testé
+
+Chaque enveloppe est encodée avec `encoderEnveloppe()` : un objet JSON
+suivi de `\n`. La fonction `extraireEnveloppes(tampon)` de
+`src/common/crypto.js` retourne :
+
+- `enveloppes` : les enveloppes complètes trouvées ;
+- `reste` : les octets du fragment incomplet.
+
+Le récepteur conserve `reste`, puis le concatène au morceau suivant
+avant le nouvel appel.
+
+### Fichier de tests
+
+`test/unit-framing-property.test.js`
+
+Le test utilise une petite aide qui conserve le reste entre deux
+réceptions. Elle ne modifie pas le code de l'application.
+
+### Cas vérifiés
+
+| Test | Résultat attendu |
+|---|---|
+| Enveloppe reçue entière | Une enveloppe restituée, aucun reste |
+| Enveloppe coupée après deux octets | Rien au premier morceau, l'enveloppe complète au second |
+| Deux enveloppes reçues ensemble | Les deux enveloppes, dans l'ordre |
+| Enveloppe reçue octet par octet | L'enveloppe est reconstituée |
+| Message incomplet en fin de connexion | Aucune enveloppe, le fragment reste conservé |
+| Propriété générée avec fast-check | Aucune enveloppe perdue, modifiée ou réordonnée |
+
+### Propriété générée avec fast-check
+
+fast-check génère de 1 à 5 enveloppes, avec des séquences et des textes
+chiffrés différents, puis les découpe en morceaux de 1 à 32 octets.
+La reconstitution doit toujours redonner exactement les enveloppes
+de départ, dans le même ordre, sans reste.
+
+### Exécution
+
+```bash
+npx mocha test/unit-framing-property.test.js
+```
+
+Résultat observé le 26 novembre 2026 : 6 tests exécutés, 6 réussis, 0 échec.
+
+### Limites
+
+- Les enveloppes trop grandes, un tampon trop grand, un JSON invalide
+  et les entrées invalides sont testés dans `test/framing.test.js`.
+- Ces tests ne prouvent pas que le client et le serveur utilisent
+  correctement ce cadrage sur de vraies sockets : ce sera vérifié
+  par les tests d'intégration TCP.
+- Les enveloppes générées servent au cadrage ; leur HMAC n'est pas vérifié
+  dans ce fichier.
+
+  ## 29. TP 02 - Garanties du canal protégé
+
+### Objectif
+
+Vérifier, sans réseau, l'utilisation des outils cryptographiques de la
+partie 3 : ECDH, HKDF, AES-256-CBC, HMAC-SHA-256 et séquences.
+
+### Fichier de tests
+
+`test/unit-protected-channel.test.js`
+
+### Cas vérifiés
+
+| Test | Résultat attendu |
+|---|---|
+| Secrets ECDH du client et du serveur | Identiques |
+| Clés HKDF des deux côtés | Identiques, clé AES différente de la clé HMAC |
+| Protection puis ouverture d'un `client-send` | L'objet retrouvé est identique à l'objet initial |
+| Deux protections du même message | IV et texte chiffré différents |
+| Modification de l'IV, du chiffré ou du HMAC | Refus avec `HMAC invalide` |
+| Modification de la séquence | Refus avec `HMAC invalide` |
+| Rejeu d'une enveloppe acceptée | Refus avec `Séquence invalide` |
+
+Pour chaque enveloppe refusée, une fake Sinon vérifie que le traitement
+de la commande n'est pas appelé et que l'historique reste vide.
+Pour le rejeu, le message n'est enregistré qu'une seule fois.
+
+### Exécution
+
+```bash
+npx mocha test/unit-protected-channel.test.js
+```
+
+Résultat observé le 26 novembre 2026 : 9 tests exécutés, 9 réussis, 0 échec.
+
+### Limites
+
+- Les tests reproduisent l'ordre de réception HMAC, séquence, commande
+  dans une fonction de test. Ils ne remplacent pas les tests d'intégration
+  avec le vrai serveur.
+- Ils vérifient l'utilisation des fonctions de `src/common/crypto.js`,
+  pas l'implémentation d'AES de Node.js.
