@@ -2438,3 +2438,233 @@ Résultat observé le 26 novembre 2026 : 9 tests exécutés, 9 réussis, 0 éche
   avec le vrai serveur.
 - Ils vérifient l'utilisation des fonctions de `src/common/crypto.js`,
   pas l'implémentation d'AES de Node.js.
+
+
+---
+
+## 30. TP 03 - Serveur testable et clients TCP de test
+
+### Objectif
+
+Démarrer le vrai serveur dans un test, s'y connecter avec de vrais clients
+TCP, et pouvoir tout nettoyer à la fin : sockets, port d'écoute et base
+de données. Cette étape ne teste pas encore de scénario complet : elle
+fournit la base sur laquelle s'appuient les scénarios du TP 04.
+
+### Modifications du code de l'application
+
+| Fichier | Modification |
+|---|---|
+| `src/server/server.js` | `createServer({ dbFile })` retourne un serveur `net.Server` non démarré, avec une méthode `arreter()` |
+| `src/server/server.js` | Le port `0` est accepté : le système attribue un port libre |
+| `src/server/server.js` | Les connexions ouvertes sont suivies pour pouvoir être fermées par `arreter()` |
+| `src/server/server.js` | Le démarrage réel (`demarrer()`) et l'arrêt sur `SIGINT` / `SIGTERM` sont séparés de `createServer()` |
+| `src/server/server.js` | Les clients, les groupes et la base appartiennent à un serveur créé : deux tests ne partagent plus d'état |
+| `src/common/negociation.js` | Nouveau fichier : `validateClientKey()` et `validateServerKey()` vérifient les messages d'échange de clés |
+
+Le comportement du serveur lancé avec `npm run server` ne change pas.
+Le code des groupes (`src/server/groups.js`) n'est pas modifié.
+
+### Deux défauts corrigés grâce aux tests
+
+- Une réponse envoyée avant l'authentification fermait la connexion,
+  car l'enveloppe protégée exigeait un destinataire. Le serveur utilise
+  maintenant l'expéditeur reçu comme destinataire de repli.
+- `register` avec un nom trop long provoquait une promesse rejetée non
+  traitée. La réponse passe désormais par la même fonction d'envoi protégé
+  que les autres, et l'erreur est renvoyée au client.
+
+### Fichiers de test
+
+| Fichier | Rôle |
+|---|---|
+| `test/integration/client.js` | Faux client `ClientTest` : vraie socket TCP, vraie cryptographie (ECDH, HKDF, AES-CBC, HMAC, séquences) |
+| `test/integration/lancer.js` | Aides : `lancerServeur()`, `ouvrirClients()`, `reconnecter()`, `commande()`, `barriere()`, `recus()`, `sonder()` |
+| `test/integration/server.test.js` | Test de démarrage demandé par le sujet |
+| `test/integration/demarrage.test.js` | Connexion, négociation, authentification et fermeture |
+
+### Principes des aides de test
+
+| Technique | Explication |
+|---|---|
+| Port `0` | Chaque test obtient un port libre ; les tests ne se gênent pas |
+| Base `:memory:` | Chaque serveur a sa propre base, supprimée à l'arrêt |
+| Barrière | Le client envoie `ls` puis attend la réponse : tout ce qui a été envoyé avant est forcément arrivé |
+| Sondage borné | `sonder()` relit un état observable jusqu'à ce qu'il soit atteint, avec un délai maximal |
+| Observation d'une absence | `observer(duree)` vérifie qu'un client ne reçoit rien pendant une durée bornée |
+| Contrôle des fuites | `verifierRienOuvert()` échoue si une socket, un serveur ou une minuterie reste ouvert |
+
+Les tests n'utilisent pas de `setTimeout` pour « attendre un peu ».
+Une attente fixe rend les tests lents sur une machine rapide et instables
+sur une machine lente.
+
+### Cas vérifiés
+
+| Test | Résultat attendu |
+|---|---|
+| Écoute sur un port attribué par le système | Le serveur démarre sur le port `0` |
+| Connexion TCP puis fermeture | Le serveur voit la connexion se terminer |
+| Négociation du canal protégé | L'échange de clés réel aboutit |
+| Présentation en clair | Refusée : l'authentification est obligatoire |
+| Commande avant authentification | Réponse d'erreur, connexion conservée |
+| `register` puis `auth` | Compte créé, puis session authentifiée |
+| Mauvais mot de passe | Refus, pas de session |
+| Nom trop long dans `register` | Erreur renvoyée, serveur toujours en service |
+| Négociation trop lente | Message de délai dépassé |
+| Coupure brutale d'un client | Le serveur reste utilisable |
+| `arreter()` | Toutes les connexions encore ouvertes sont fermées |
+
+### Exécution
+
+```bash
+npx mocha test/integration/server.test.js test/integration/demarrage.test.js
+```
+
+### Limites
+
+- Le faux client réutilise `src/common/crypto.js` : il vérifie que le
+  serveur applique le protocole, mais pas que ces fonctions sont justes
+  (c'est le rôle des tests du TP 02).
+- Les tests de démarrage ne parcourent pas un scénario de messagerie :
+  ils sont dans le TP 04.
+
+---
+
+## 31. TP 04 - Scénarios complets avec trois clients
+
+### Objectif
+
+Rejouer les fonctions de la messagerie avec trois vrais clients, Alice,
+David et Vincent, connectés au même serveur, et vérifier ce que chacun
+reçoit ou ne reçoit pas.
+
+### Fichiers de test
+
+| Fichier | Scénario |
+|---|---|
+| `test/integration/trois-clients.test.js` | Liste des clients, message privé, diffusion |
+| `test/integration/groupes.test.js` | Groupes, invitations, exclusion, bannissement |
+| `test/integration/deconnexions.test.js` | `q;`, coupure brutale, reconnexion |
+| `test/integration/persistance.test.js` | Redémarrage du serveur avec la même base |
+| `test/integration/rejeu.test.js` | Rejeu et altération d'enveloppes |
+| `test/integration/acces-interdits.test.js` | Actions interdites et usurpation d'identité |
+| `test/integration/erreurs.test.js` | Pannes de la base de données simulées avec Sinon |
+
+### Cas vérifiés
+
+#### Messages privés et diffusion
+
+| Test | Résultat attendu |
+|---|---|
+| `ls` avec trois clients | Chacun voit la liste complète, triée par nom |
+| Message privé d'Alice à David | David le reçoit ; Vincent et Alice ne reçoivent rien |
+| Champ `sender` falsifié dans la requête | Ignoré : le serveur utilise l'identité de la session |
+| Message vers un inconnu | Erreur, connexion conservée |
+| Diffusion | Chaque client connecté, Alice comprise, reçoit le message une seule fois |
+
+#### Groupes
+
+| Test | Résultat attendu |
+|---|---|
+| Alice crée `wob`, David rejoint, Alice écrit | Membres, destinataires et historique corrects |
+| Vincent (non-membre) | Il ne peut ni lire, ni écrire, ni voir les membres ou les états |
+| Invitation | Seule la créatrice invite ; l'invité est notifié, rejoint, puis part |
+| `kick`, `ban`, `unban` | Réservés à la créatrice ; le membre exclu peut revenir, le banni non, jusqu'au `unban` |
+| Notification de modération | Seul l'auteur de la commande est prévenu (comportement actuel) |
+| Commandes invalides | Groupe inconnu, doublon, déjà membre : erreur sans couper la connexion |
+
+#### Déconnexions
+
+| Test | Résultat attendu |
+|---|---|
+| `q;` | Au revoir reçu, connexion fermée, client retiré de la liste et des groupes |
+| Coupure brutale | Même nettoyage, le serveur reste utilisable |
+| Reconnexion | Possible après une coupure, refusée tant que la session existe |
+
+#### Persistance
+
+| Test | Résultat attendu |
+|---|---|
+| Redémarrage sur le même fichier de base | Comptes conservés, historique rattaché au bon compte |
+| Nom falsifié dans `history` | Ignoré : l'historique est celui du compte authentifié |
+
+#### Rejeu et altération
+
+| Test | Résultat attendu |
+|---|---|
+| Enveloppe rejouée | Refusée : message ni livré ni enregistré une seconde fois |
+| IV, chiffré, HMAC, séquence, `sender` ou `recipient` modifié | Refusée avant l'exécution de la commande |
+| Ligne JSON en clair | Refusée |
+
+#### Accès interdits
+
+| Test | Résultat attendu |
+|---|---|
+| 18 actions avant authentification | Chacune refusée, connexion conservée, rien modifié |
+| Ligne en clair ou `register` avant l'échange de clés | Connexion fermée |
+| `sender` falsifié sur `kick`, `ban`, `unban`, `invite`, `gbroadcast`, `leave`, `cgroupe`, `join` | Le serveur agit pour le compte réel : refus ou effet sur soi seulement |
+| `auth` ou `register` pendant une session | Refus « déjà authentifié », identité inchangée |
+
+#### Pannes de la base de données
+
+La base est remplacée par des fakes Sinon qui échouent.
+
+| Panne | Résultat attendu |
+|---|---|
+| `auth` | Erreur générique, aucune session créée |
+| `register` | Aucun compte créé ; une fois la base rétablie, l'inscription réussit |
+| Enregistrement d'un message | Le message est livré, la session continue, l'historique n'est pas modifié |
+| `history` | Réponse d'erreur, session toujours authentifiée |
+
+Ce dernier test a révélé un défaut : l'échec de `history` fermait la
+connexion. Le gestionnaire est maintenant protégé par un `try/catch` et
+renvoie « Historique indisponible. ».
+
+### Exécution
+
+```bash
+npm test
+npx mocha "test/integration/*.test.js"
+npx mocha test/integration/groupes.test.js
+```
+
+Le motif doit être entouré de guillemets : sans eux, le shell développe
+`test/**/*.test.js` et seuls les sous-dossiers sont lancés.
+
+### Vérification que les tests peuvent échouer
+
+Des mutations volontaires du serveur (désactivation de la vérification
+du HMAC, de la séquence, du contrôle du créateur ou de l'identité de
+session) ont été introduites une par une : chacune fait échouer au moins
+un test, qui réussit de nouveau une fois le code restauré.
+
+### Résultat observé
+
+Exécution du 29 novembre 2026 sur la branche fusionnée (`npm test`) :
+
+| Indicateur | Mocha | `node:test` |
+|---|---:|---:|
+| Tests exécutés | 112 | 24 |
+| Tests réussis | 112 | 24 |
+| Tests échoués | 0 | 0 |
+
+La durée totale est d'environ une minute : les tests d'intégration ouvrent
+de vrais serveurs et de vraies sockets, et le hachage bcrypt est volontairement lent.
+
+### Limites
+
+- Les notifications de modération ne sont envoyées qu'à l'auteur de la
+  commande : à confirmer avec la règle attendue pour les groupes.
+- Le faux client et le serveur partagent `src/common/crypto.js`.
+- Les scénarios de pannes se limitent pour l'instant à la base de données.
+
+---
+
+## 32. Travaux restants de la partie 5
+
+| Élément | État |
+|---|---|
+| TP 05 : écriture sur socket saturée (`write()` retourne `false`, événement `drain`) | Reporté |
+| TP 05 : échec du hachage bcrypt, horloge simulée pour le délai de négociation | Reporté |
+| TP 06 : couverture avec c8 | Reporté |
+| TP 07 : livraison et mise à jour finale du README | À faire en commun |
