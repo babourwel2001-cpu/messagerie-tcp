@@ -1,8 +1,3 @@
-// Serveur de messagerie TCP.
-// Négociation ECDH et dérivation HKDF.
-// Les commandes métier restent bloquées tant que le canal
-// chiffré et authentifié n'est pas disponible.
-
 const database = require("./database");
 const auth = require("./auth");
 const {
@@ -494,19 +489,28 @@ function createServer({ dbFile } = {}) {
                 ? Math.min(Math.max(message.limit, 1), 50)
                 : 50;
 
-              const rows = await database.listMessages(userId, limit);
+              // Une panne de base ne doit pas couper la session : on répond par une erreur.
+              try {
+                const rows = await database.listMessages(userId, limit);
 
-              const items = rows.map((row) => {
-                const content = JSON.parse(row.body);
+                const items = rows.map((row) => {
+                  const content = JSON.parse(row.body);
 
-                return {
-                  date: row.created_at,
-                  kind: row.kind,
-                  ...content,
-                };
-              });
+                  return {
+                    date: row.created_at,
+                    kind: row.kind,
+                    ...content,
+                  };
+                });
 
-              envoyerProtege(buildServerHistory(items));
+                envoyerProtege(buildServerHistory(items));
+              } catch (error) {
+                console.error(`Historique indisponible : ${error.message}`);
+
+                if (!socket.destroyed) {
+                  envoyerProtege(buildServerError("Historique indisponible."));
+                }
+              }
 
               continue;
             }
