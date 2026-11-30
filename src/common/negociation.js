@@ -1,60 +1,95 @@
+
+const { ECDH } = require("node:crypto");
+
 const { ACTIONS } = require("./protocol");
+
 const {
   CURVE,
   decodePublicKey,
   decodeNonce,
 } = require("./crypto");
 
-// Un message de négociation est un objet JSON simple dont les champs sont en fait exactement ceux du contrat.
-function verifierForme(message, action, champNonce) {
+const HANDSHAKE_ERROR = "Message de négociation invalide.";
+
+function rejectHandshake() {
+  throw new Error(HANDSHAKE_ERROR);
+}
+
+function validateKeyMessage(message, expectedAction, nonceField) {
   if (
-    typeof message !== "object" ||
     message === null ||
+    typeof message !== "object" ||
     Array.isArray(message)
   ) {
-    throw new Error("Message de négociation invalide.");
+    rejectHandshake();
   }
 
-  if (message.action !== action) {
-    throw new Error(`Action de négociation inattendue : ${action} attendu.`);
-  }
+  const expectedFields = [
+    "action",
+    "curve",
+    "publicKey",
+    nonceField,
+  ];
 
-  if (message.curve !== CURVE) {
-    throw new Error("Courbe non prise en charge.");
-  }
+  const receivedFields = Object.keys(message);
 
-  const attendus = ["action", "curve", "publicKey", champNonce];
-  const recus = Object.keys(message);
+  const hasExpectedFields = expectedFields.every((field) =>
+    Object.prototype.hasOwnProperty.call(message, field),
+  );
 
   if (
-    recus.length !== attendus.length ||
-    !attendus.every((champ) => recus.includes(champ))
+    receivedFields.length !== expectedFields.length ||
+    !hasExpectedFields
   ) {
-    throw new Error("Champs de négociation invalides.");
+    rejectHandshake();
+  }
+
+  if (
+    message.action !== expectedAction ||
+    message.curve !== CURVE
+  ) {
+    rejectHandshake();
+  }
+
+  try {
+    const publicKey = decodePublicKey(message.publicKey);
+    const nonce = decodeNonce(message[nonceField]);
+
+    ECDH.convertKey(
+      publicKey,
+      CURVE,
+      undefined,
+      undefined,
+      "uncompressed",
+    );
+
+    return {
+      publicKey,
+      nonce,
+    };
+  } catch {
+    rejectHandshake();
   }
 }
 
-// Message client vers serveur
 function validateClientKey(message) {
-  verifierForme(message, ACTIONS.CLIENT_KEY, "clientNonce");
-
-  return {
-    publicKey: decodePublicKey(message.publicKey),
-    nonce: decodeNonce(message.clientNonce),
-  };
+  return validateKeyMessage(
+    message,
+    ACTIONS.CLIENT_KEY,
+    "clientNonce",
+  );
 }
 
-// Message serveur vers client
 function validateServerKey(message) {
-  verifierForme(message, ACTIONS.SERVER_KEY, "serverNonce");
-
-  return {
-    publicKey: decodePublicKey(message.publicKey),
-    nonce: decodeNonce(message.serverNonce),
-  };
+  return validateKeyMessage(
+    message,
+    ACTIONS.SERVER_KEY,
+    "serverNonce",
+  );
 }
 
 module.exports = {
+  HANDSHAKE_ERROR,
   validateClientKey,
   validateServerKey,
 };

@@ -3,7 +3,7 @@
   "private": true,
   "type": "commonjs",
   "scripts": {
-    "test": "mocha test/**/*.test.js"
+    "test": "mocha \"test/**/*.test.js\""
   },
   "dependencies": {
     "bcrypt": "^6.0.0",
