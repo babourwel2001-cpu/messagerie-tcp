@@ -9,3 +9,4 @@ certs/
 data/
 *.db
 *.sqlite
+coverage/
