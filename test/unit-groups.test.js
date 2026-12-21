@@ -168,6 +168,31 @@ describe("Effets des commandes de groupe", () => {
   });
 
 
+  it("refuse d'inviter un utilisateur déjà membre", () => {
+    createGroupForUser("wob", "alice");
+    joinGroupForUser("wob", "david");
+
+    const resultat = inviteUserToGroup("wob", "alice", "david");
+
+    assert.equal(
+      resultat.error,
+      "david est déjà membre du groupe.",
+    );
+  });
+
+  it("refuse d'inviter un utilisateur banni", () => {
+    createGroupForUser("wob", "alice");
+    joinGroupForUser("wob", "david");
+    moderateGroupMember("wob", "alice", "david", "raison", "ban");
+
+    const resultat = inviteUserToGroup("wob", "alice", "david");
+
+    assert.equal(
+      resultat.error,
+      "david est banni du groupe.",
+    );
+  });
+
   it("exclut David du groupe avec kick", () => {
     createGroupForUser("wob", "alice");
     joinGroupForUser("wob", "david");
