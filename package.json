@@ -3,6 +3,10 @@
   "private": true,
   "type": "commonjs",
   "scripts": {
+    "server": "node src/server/server.js",
+    "client": "node src/client/client.js",
+    "server:tls": "node src/server/server-tls.js",
+    "client:tls": "node src/client/client-tls.js",
     "test": "mocha \"test/**/*.test.js\""
   },
   "dependencies": {
