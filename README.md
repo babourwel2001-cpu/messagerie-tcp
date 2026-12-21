@@ -2668,3 +2668,49 @@ de vrais serveurs et de vraies sockets, et le hachage bcrypt est volontairement 
 | TP 05 : échec du hachage bcrypt, horloge simulée pour le délai de négociation | Reporté |
 | TP 06 : couverture avec c8 | Reporté |
 | TP 07 : livraison et mise à jour finale du README | À faire en commun |
+---
+
+## 33. Couverture des tests avec c8
+
+### Lancer la couverture
+
+    npm ci
+    npm test
+    npm run test:coverage
+
+Le rapport texte s'affiche dans le terminal et le rapport HTML est
+généré dans `coverage/index.html`. Le dossier `coverage/` n'est pas
+versionné.
+
+### Configuration et seuils
+
+La configuration vit dans `.c8rc.json`. Tous les fichiers de `src/`
+sont inclus, y compris ceux qu'aucun test ne charge. Les seuils
+minimaux sont : 70 % de lignes et d'instructions, 75 % de branches,
+80 % de fonctions. Si la couverture passe sous ces seuils,
+`npm run test:coverage` échoue.
+
+### Parties non testées, assumées et documentées
+
+- `src/client/client.js`, `src/client/client-tls.js` et
+  `src/client/client-ui.js` sont exclus du calcul : ce sont des
+  programmes interactifs qui lisent le clavier et dessinent l'écran,
+  ils ne se lancent pas dans des tests automatisés. La logique des
+  commandes client, elle, est testée via `src/client/commands.js`.
+- `src/server/server-tls.js` reste volontairement visible dans le
+  rapport, à 0 % pour l'instant : c'est une variante TLS du serveur
+  que nous gardons et que nous testerons prochainement. Les seuils
+  seront relevés à ce moment-là.
+- Les lignes de démarrage manuel de `src/server/server.js` ne sont
+  pas exécutées par les tests, qui créent le serveur sans écouter
+  immédiatement.
+
+### Oubli réel comblé grâce au rapport
+
+Le premier rapport c8 a montré que deux refus d'invitation de
+`src/server/groups.js` n'étaient jamais testés : inviter un
+utilisateur déjà membre et inviter un utilisateur banni. Deux tests
+ont été ajoutés dans `test/unit-groups.test.js` ; ils vérifient le
+message d'erreur exact, donc la règle de sécurité, pas seulement
+l'exécution des lignes. La couverture de `groups.js` est passée de
+86,31 % à 88,07 % de lignes.
