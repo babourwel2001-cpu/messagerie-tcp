@@ -1,12 +1,16 @@
 {
   "all": true,
-  "include": ["src/**/*.js"],
+  "include": [
+    "src/**/*.js"
+  ],
   "exclude": [
     "src/client/client.js",
-    "src/client/client-tls.js",
-    "src/client/client-ui.js"
+    "src/client/client-tls.js"
   ],
-  "reporter": ["text", "html"],
+  "reporter": [
+    "text",
+    "html"
+  ],
   "check-coverage": true,
   "lines": 70,
   "branches": 75,
