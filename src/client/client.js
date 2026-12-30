@@ -1,43 +1,45 @@
-// Client de messagerie TCP.
-// Négociation ECDH et dérivation HKDF.
-// Les commandes métier restent bloquées tant que le canal
-// chiffré et authentifié n'est pas disponible.
-
-const {
-  buildClientHistory,
-} = require("../common/messages");
-
-const {
-  parseCommand,
-} = require("./commands");
-
-const kleur = require("kleur");
-const {
-  buildClientKey,
-  buildClientHello,
-  buildClientSend,
-  buildClientBroadcast,
-  buildClientListClients,
-  buildClientQuit,
-  buildClientCreateGroup,
-  buildClientListGroups,
-  buildClientJoinGroup,
-  buildClientListMembers,
-  buildClientLeaveGroup,
-  buildClientGroupBroadcast,
-  buildClientListGroupMessages,
-  buildClientInvite,
-  buildClientKick,
-  buildClientBan,
-  buildClientUnban,
-  buildClientListGroupStates,
-} = require("../common/messages");
+// Client texte de la messagerie, en ligne de commande.
+//
+// Rôle de ce fichier : se connecter au serveur, négocier le canal
+// protégé ECDH et HKDF, puis échanger des messages chiffrés et
+// authentifiés. Les commandes tapées sont traduites par
+// commands.js, les réponses du serveur sont affichées en couleur.
+//
+// Les commandes métier restent bloquées tant que le canal chiffré
+// et authentifié n'est pas disponible.
+//
+// Lancement : npm run client -- --name alice
+// Variables : SERVER_HOST et SERVER_PORT, par défaut 127.0.0.1:8080.
+//
+// Plan du fichier :
+//   1. Arguments et configuration.
+//   2. État de la connexion et nettoyage.
+//   3. Connexion et négociation du canal.
+//   4. Réception et affichage des messages serveur.
+//   5. Saisie des commandes.
 
 const net = require("node:net");
 const readline = require("node:readline");
 
+const kleur = require("kleur");
 const yargs = require("yargs/yargs");
 const { hideBin } = require("yargs/helpers");
+
+const { buildClientKey, buildClientQuit } = require("../common/messages");
+const { parseCommand } = require("./commands");
+const {
+  createKeyExchange,
+  deriverClesSession,
+  creerEnveloppe,
+  ouvrirEnveloppe,
+  encoderEnveloppe,
+  extraireEnveloppes,
+} = require("../common/crypto");
+const { validateServerKey } = require("../common/negociation");
+
+// ------------------------------------------------------------------
+// 1. Arguments et configuration
+// ------------------------------------------------------------------
 
 const argv = yargs(hideBin(process.argv))
   .option("name", {
@@ -63,30 +65,60 @@ if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
   process.exit(1);
 }
 
+// ------------------------------------------------------------------
+// 2. État de la connexion et nettoyage
+// ------------------------------------------------------------------
+
 const client = new net.Socket();
-const MAX_MESSAGE_BYTES = 8192;
+
+const rl = readline.createInterface({
+  input: process.stdin,
+  output: process.stdout,
+  prompt: ">",
+});
 
 // Tampon pour les données TCP reçues en plusieurs morceaux.
 let pending = Buffer.alloc(0);
 
-// Négociation ECDH.
+// Négociation ECDH, puis clés de session dérivées par HKDF.
 let etatNegociation = "connexion";
 let echange = null;
 let secretPartage = null;
 let clientNonce = null;
 let serverNonce = null;
-
-// Clés dérivées avec HKDF.
 let clesSession = null;
 
-// Séquences indépendantes dans chaque direction.
+// Séquences indépendantes dans chaque direction, anti-rejeu.
 let sequenceClient = null;
 let sequenceServeur = null;
 let authentifie = false;
-
 let delaiNegociation = null;
 
-// Nettoie les données sensibles lors d'une erreur ou d'une fermeture.
+// Compteur local, propre à une direction et à une connexion.
+// prochaine donne le numéro à émettre, verifier contrôle le
+// numéro reçu, exactement le suivant, ni trou ni rejeu.
+function creerCompteurSequence() {
+  let valeur = 0;
+
+  return {
+    prochaine() {
+      valeur += 1;
+      return valeur;
+    },
+
+    verifier(sequence) {
+      if (sequence !== valeur + 1) {
+        throw new Error(
+          `Séquence invalide : attendu ${valeur + 1}, reçu ${sequence}`,
+        );
+      }
+
+      valeur += 1;
+    },
+  };
+}
+
+// Efface les données sensibles lors d'une erreur ou d'une fermeture.
 function nettoyerNegociation() {
   clearTimeout(delaiNegociation);
 
@@ -123,55 +155,18 @@ function envoyerProtege(message) {
   client.write(encoderEnveloppe(enveloppe));
 }
 
-const rl = readline.createInterface({
-  input: process.stdin,
-  output: process.stdout,
-  prompt: ">",
-});
+// ------------------------------------------------------------------
+// 3. Connexion et négociation du canal
+// ------------------------------------------------------------------
+// À la connexion, le client envoie sa clé publique et son nonce,
+// en clair, puis attend ceux du serveur. Dix secondes maximum.
 
-const {
-  createKeyExchange,
-  deriverClesSession,
-  creerEnveloppe,
-  ouvrirEnveloppe,
-  creerSequence,
-  encoderEnveloppe,
-  extraireEnveloppes,
-} = require("../common/crypto");
-
-// Séquence locale, propre à une direction et à une connexion.
-function creerCompteurSequence() {
-  let valeur = 0;
-
-  return {
-    prochaine() {
-      valeur += 1;
-      return valeur;
-    },
-    verifier(sequence) {
-      if (sequence !== valeur + 1) {
-        throw new Error(
-          `Séquence invalide : attendu ${valeur + 1}, reçu ${sequence}`,
-        );
-      }
-
-      valeur += 1;
-    },
-  };
-}
-
-const {
-  validateServerKey,
-} = require("../common/negociation");
-
-// Envoi de la clé publique et du nonce du client.
 client.on("connect", () => {
   console.log(kleur.green("Connexion TCP établie."));
 
   try {
     echange = createKeyExchange();
     clientNonce = Buffer.from(echange.nonce, "base64");
-
     etatNegociation = "attente-cle";
 
     delaiNegociation = setTimeout(() => {
@@ -179,67 +174,193 @@ client.on("connect", () => {
       client.destroy();
     }, 10000);
 
-    const message = buildClientKey(
-      echange.publicKey,
-      echange.nonce,
+    client.write(
+      encoderEnveloppe(buildClientKey(echange.publicKey, echange.nonce)),
     );
-
-    client.write(encoderEnveloppe(message));
 
     console.log("Clé publique envoyée. Attente du serveur...");
   } catch (error) {
-    console.error(
-      kleur.red(`Échec de la négociation : ${error.message}`),
-    );
-
+    console.error(kleur.red(`Échec de la négociation : ${error.message}`));
     client.destroy();
   }
 });
 
-// Réception, cadrage et traitement des messages protégés.
+// Termine la négociation avec la réponse du serveur : secret ECDH,
+// clés HKDF, secret effacé, canal actif.
+function terminerNegociation(enveloppe) {
+  const donnees = validateServerKey(enveloppe);
+
+  serverNonce = donnees.nonce;
+  secretPartage = echange.computeSecret(
+    donnees.publicKey.toString("base64"),
+  );
+  clesSession = deriverClesSession(secretPartage, clientNonce, serverNonce);
+
+  secretPartage.fill(0);
+  secretPartage = null;
+
+  etatNegociation = "canal-actif";
+  clearTimeout(delaiNegociation);
+  echange = null;
+
+  sequenceClient = creerCompteurSequence();
+  sequenceServeur = creerCompteurSequence();
+
+  console.log(
+    "Canal protégé établi. Utilisez register;motdepasse ou login;motdepasse.",
+  );
+}
+
+// ------------------------------------------------------------------
+// 4. Réception et affichage des messages serveur
+// ------------------------------------------------------------------
+
+// Affiche un message serveur déchiffré, en couleur selon son type.
+function afficherMessage(message) {
+  switch (message.action) {
+    case "server-hello":
+    case "server-group-created":
+    case "server-group-joined":
+    case "server-group-invited":
+    case "server-group-unbanned":
+      console.log(kleur.green(message.msg));
+      break;
+
+    case "server-error":
+      console.error(kleur.red(message.msg));
+      break;
+
+    case "server-message":
+      console.log(kleur.cyan(`[Privé] <${message.sender}> ${message.msg}`));
+      break;
+
+    case "server-broadcast":
+      console.log(kleur.yellow(`[À tous] <${message.sender}> ${message.msg}`));
+      break;
+
+    case "server-clients":
+      console.log(
+        kleur.blue("Utilisateurs connectés :"),
+        message.clients.join(", "),
+      );
+      break;
+
+    case "server-goodbye":
+      console.log(kleur.green(message.msg));
+      client.end();
+      break;
+
+    case "server-groups":
+      console.log(
+        kleur.blue("Groupes disponibles :"),
+        message.groups.join(", "),
+      );
+      break;
+
+    case "server-group-left":
+    case "server-group-kicked":
+      console.log(kleur.yellow(message.msg));
+      break;
+
+    case "server-group-banned":
+      console.log(kleur.red(message.msg));
+      break;
+
+    case "server-members":
+      console.log(
+        kleur.blue(`Membres de ${message.group} :`),
+        message.members.join(", "),
+      );
+      break;
+
+    case "server-group-message":
+      console.log(
+        kleur.cyan(`[${message.group}] <${message.sender}> ${message.msg}`),
+      );
+      break;
+
+    case "server-group-messages":
+      console.log(kleur.blue(`Historique de ${message.group} :`));
+
+      for (const item of message.messages) {
+        const date = item.date || "date inconnue";
+        console.log(kleur.cyan(`[${date}] <${item.sender}> ${item.msg}`));
+      }
+      break;
+
+    case "server-group-invitation":
+      console.log(kleur.magenta(message.msg));
+      break;
+
+    case "server-group-states":
+      console.log(kleur.blue(`Événements de ${message.group} :`));
+
+      for (const event of message.states) {
+        const destination = event.details.dest
+          ? ` (${event.details.dest})`
+          : "";
+        const reason = event.details.reason
+          ? ` - ${event.details.reason}`
+          : "";
+
+        console.log(
+          kleur.yellow(
+            `[${event.timestamp}] ${event.actor} -> ${event.type}${destination}${reason}`,
+          ),
+        );
+      }
+      break;
+
+    case "auth-result":
+      if (message.ok && message.code === "authenticated") {
+        authentifie = true;
+        console.log(kleur.green("Authentification réussie."));
+      } else if (message.ok && message.code === "registered") {
+        console.log(
+          kleur.green("Compte créé. Connecte-toi avec login;motdepasse."),
+        );
+      } else if (!message.ok) {
+        console.error(
+          kleur.red(`Authentification refusée : ${message.code}`),
+        );
+      }
+      break;
+
+    case "server-history":
+      console.log(kleur.blue("Historique du compte :"));
+
+      for (const item of message.items) {
+        console.log(
+          kleur.cyan(
+            `[${item.date}] <${item.sender || "inconnu"}> ${item.msg || ""}`,
+          ),
+        );
+      }
+      break;
+
+    default:
+      console.error(kleur.red(`Action serveur inconnue : ${message.action}`));
+  }
+}
+
+// Réception, cadrage et traitement. Le tampon accumule les octets,
+// extraireEnveloppes rend les messages complets et le fragment
+// restant, malgré les fragmentations TCP.
 client.on("data", (chunk) => {
   try {
     pending = Buffer.concat([pending, chunk]);
 
     const resultat = extraireEnveloppes(pending);
-
     pending = resultat.reste;
 
     for (const enveloppe of resultat.enveloppes) {
       if (etatNegociation === "attente-cle") {
         try {
-          const donnees = validateServerKey(enveloppe);
-
-          serverNonce = donnees.nonce;
-
-          secretPartage = echange.computeSecret(
-            donnees.publicKey.toString("base64"),
-          );
-
-          clesSession = deriverClesSession(
-            secretPartage,
-            clientNonce,
-            serverNonce,
-          );
-
-          secretPartage.fill(0);
-          secretPartage = null;
-
-          etatNegociation = "canal-actif";
-          clearTimeout(delaiNegociation);
-          echange = null;
-
-          sequenceClient = creerCompteurSequence();
-          sequenceServeur = creerCompteurSequence();
-
-          console.log(
-            "Canal protégé établi. Utilisez register;motdepasse ou login;motdepasse.",
-          );
+          terminerNegociation(enveloppe);
         } catch (error) {
           console.error(
             kleur.red(`Échec de la négociation : ${error.message}`),
           );
-
           client.destroy();
           return;
         }
@@ -256,125 +377,12 @@ client.on("data", (chunk) => {
       try {
         sequenceServeur.verifier(enveloppe.sequence);
 
-        const message = JSON.parse(
-          ouvrirEnveloppe(clesSession, enveloppe),
-        );
-
-
-        if (message.action === "server-hello") {
-          console.log(kleur.green(message.msg));
-        } else if (message.action === "server-error") {
-          console.error(kleur.red(message.msg));
-        } else if (message.action === "server-message") {
-          console.log(
-            kleur.cyan(`[Privé] <${message.sender}> ${message.msg}`),
-          );
-        } else if (message.action === "server-broadcast") {
-          console.log(
-            kleur.yellow(`[À tous] <${message.sender}> ${message.msg}`),
-          );
-        } else if (message.action === "server-clients") {
-          console.log(
-            kleur.blue("Utilisateurs connectés :"),
-            message.clients.join(", "),
-          );
-        } else if (message.action === "server-goodbye") {
-          console.log(kleur.green(message.msg));
-          client.end();
-        } else if (message.action === "server-group-created") {
-          console.log(kleur.green(message.msg));
-        } else if (message.action === "server-groups") {
-          console.log(
-            kleur.blue("Groupes disponibles :"),
-            message.groups.join(", "),
-          );
-        } else if (message.action === "server-group-joined") {
-          console.log(kleur.green(message.msg));
-        } else if (message.action === "server-group-left") {
-          console.log(kleur.yellow(message.msg));
-        } else if (message.action === "server-members") {
-          console.log(
-            kleur.blue(`Membres de ${message.group} :`),
-            message.members.join(", "),
-          );
-        } else if (message.action === "server-group-message") {
-          console.log(
-            kleur.cyan(
-              `[${message.group}] <${message.sender}> ${message.msg}`,
-            ),
-          );
-        } else if (message.action === "server-group-messages") {
-          console.log(kleur.blue(`Historique de ${message.group} :`));
-
-          for (const item of message.messages) {
-            const date = item.date || "date inconnue";
-
-            console.log(
-              kleur.cyan(`[${date}] <${item.sender}> ${item.msg}`),
-            );
-          }
-        } else if (message.action === "server-group-invited") {
-          console.log(kleur.green(message.msg));
-        } else if (message.action === "server-group-invitation") {
-          console.log(kleur.magenta(message.msg));
-        } else if (message.action === "server-group-kicked") {
-          console.log(kleur.yellow(message.msg));
-        } else if (message.action === "server-group-banned") {
-          console.log(kleur.red(message.msg));
-        } else if (message.action === "server-group-unbanned") {
-          console.log(kleur.green(message.msg));
-        } else if (message.action === "server-group-states") {
-          console.log(kleur.blue(`Événements de ${message.group} :`));
-
-          for (const event of message.states) {
-            const destination = event.details.dest
-              ? ` (${event.details.dest})`
-              : "";
-            const reason = event.details.reason
-              ? ` - ${event.details.reason}`
-              : "";
-
-            console.log(
-              kleur.yellow(
-                `[${event.timestamp}] ${event.actor} -> ${event.type}${destination}${reason}`,
-              ),
-            );
-          }
-        } else if (message.action === "auth-result") {
-          if (message.ok) {
-            if (message.code === "authenticated") {
-              authentifie = true;
-              console.log(kleur.green("Authentification réussie."));
-            } else if (message.code === "registered") {
-              console.log(kleur.green("Compte créé. Connecte-toi avec login;motdepasse."));
-            }
-          } else {
-            console.error(kleur.red(`Authentification refusée : ${message.code}`));
-          }
-        } else if (message.action === "server-history") {
-          console.log(kleur.blue("Historique du compte :"));
-
-          for (const item of message.items) {
-            console.log(
-              kleur.cyan(
-                `[${item.date}] <${item.sender || "inconnu"}> ${item.msg || ""}`,
-              ),
-            );
-          }
-        }
-
-        else {
-          console.error(
-            kleur.red(`Action serveur inconnue : ${message.action}`),
-          );
-        }
+        const message = JSON.parse(ouvrirEnveloppe(clesSession, enveloppe));
+        afficherMessage(message);
       } catch (error) {
         console.error(
-          kleur.red(
-            `Message protégé invalide : ${error.message}`,
-          ),
+          kleur.red(`Message protégé invalide : ${error.message}`),
         );
-
         client.destroy();
         return;
       }
@@ -382,12 +390,7 @@ client.on("data", (chunk) => {
       rl.prompt();
     }
   } catch (error) {
-    console.error(
-      kleur.red(
-        `Message ou cadrage invalide : ${error.message}`,
-      ),
-    );
-
+    console.error(kleur.red(`Message ou cadrage invalide : ${error.message}`));
     client.destroy();
   }
 });
@@ -403,34 +406,28 @@ client.on("close", () => {
   nettoyerNegociation();
 });
 
-// Commandes envoyées dans une enveloppe chiffrée et authentifiée.
+// ------------------------------------------------------------------
+// 5. Saisie des commandes
+// ------------------------------------------------------------------
+// Chaque ligne est traduite par commands.js, puis envoyée dans une
+// enveloppe chiffrée et authentifiée.
+
 rl.on("line", (line) => {
   if (line.trim() === "q") {
-    envoyerProtege(
-      buildClientQuit(name),
-    );
-
-
+    envoyerProtege(buildClientQuit(name));
     client.end();
     rl.close();
     return;
   }
 
-
   if (etatNegociation !== "canal-actif") {
-    console.log(
-      "Le canal protégé n'est pas encore disponible.",
-    );
-
-
+    console.log("Le canal protégé n'est pas encore disponible.");
     rl.prompt();
     return;
   }
 
-
   try {
     const message = parseCommand(line, name);
-
 
     if (message !== null) {
       envoyerProtege(message);
@@ -438,7 +435,6 @@ rl.on("line", (line) => {
   } catch (error) {
     console.log(error.message);
   }
-
 
   rl.prompt();
 });
