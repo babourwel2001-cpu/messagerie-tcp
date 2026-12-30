@@ -1,35 +1,37 @@
-// Client TLS de la messagerie.
-// TLS assure le chiffrement, l'intégrité et l'authentification du serveur.
-// Le client peut créer un compte, se connecter et consulter son historique.
+// Client TLS de la messagerie, variante de client.js.
+//
+// Rôle de ce fichier : même messagerie, mais la protection vient
+// de TLS plutôt que du canal ECDH maison. TLS assure le
+// chiffrement, l'intégrité et l'authentification du serveur,
+// dont le client vérifie le certificat avant tout échange.
+//
+// Les commandes tapées sont traduites par commands.js, comme dans
+// client.js, puis envoyées en JSON terminé par un retour à la
+// ligne, à l'intérieur du tunnel TLS.
+//
+// Lancement : npm run client:tls -- --name alice
+// Variables : SERVER_HOST et SERVER_PORT, par défaut 127.0.0.1:8443.
+// Le certificat attendu est lu dans certs/server-cert.pem.
+//
+// Plan du fichier :
+//   1. Arguments et connexion TLS.
+//   2. Réception et affichage des messages serveur.
+//   3. Saisie des commandes.
 
 const tls = require("node:tls");
 const fs = require("node:fs");
 const readline = require("node:readline");
+
 const kleur = require("kleur");
-
-const {
-  buildClientHello,
-  buildClientSend,
-  buildClientBroadcast,
-  buildClientListClients,
-  buildClientQuit,
-  buildClientCreateGroup,
-  buildClientListGroups,
-  buildClientJoinGroup,
-  buildClientListMembers,
-  buildClientLeaveGroup,
-  buildClientGroupBroadcast,
-  buildClientListGroupMessages,
-  buildClientInvite,
-  buildClientKick,
-  buildClientBan,
-  buildClientUnban,
-  buildClientListGroupStates,
-  buildClientHistory,
-} = require("../common/messages");
-
 const yargs = require("yargs/yargs");
 const { hideBin } = require("yargs/helpers");
+
+const { buildClientQuit } = require("../common/messages");
+const { parseCommand } = require("./commands");
+
+// ------------------------------------------------------------------
+// 1. Arguments et connexion TLS
+// ------------------------------------------------------------------
 
 const argv = yargs(hideBin(process.argv))
   .option("name", {
@@ -50,7 +52,8 @@ if (name === "") {
 const HOST = process.env.SERVER_HOST || "127.0.0.1";
 const PORT = Number(process.env.SERVER_PORT || "8443");
 
-// Repère : le client vérifie le certificat du serveur.
+// Le client vérifie le certificat du serveur : rejectUnauthorized
+// refuse tout certificat qui ne correspond pas à celui attendu.
 const client = tls.connect(
   {
     host: HOST,
@@ -61,17 +64,9 @@ const client = tls.connect(
   },
   () => {
     console.log(kleur.green("Connexion TLS établie."));
-
-    console.log(
-      "Utilisez register;motdepasse ou login;motdepasse.",
-    );
+    console.log("Utilisez register;motdepasse ou login;motdepasse.");
   },
 );
-
-// Envoi d'un message JSON terminé par un retour à la ligne.
-function send(message) {
-  client.write(JSON.stringify(message) + "\n");
-}
 
 const rl = readline.createInterface({
   input: process.stdin,
@@ -79,9 +74,143 @@ const rl = readline.createInterface({
   prompt: ">",
 });
 
-// Repère : réception et affichage des réponses du serveur.
+// Envoi d'un message JSON terminé par un retour à la ligne.
+function send(message) {
+  client.write(JSON.stringify(message) + "\n");
+}
+
+// ------------------------------------------------------------------
+// 2. Réception et affichage des messages serveur
+// ------------------------------------------------------------------
+
+// Affiche un message serveur, en couleur selon son type.
+function afficherMessage(message) {
+  switch (message.action) {
+    case "auth-result":
+      if (message.ok && message.code === "authenticated") {
+        console.log(kleur.green("Authentification réussie."));
+      } else if (message.ok && message.code === "registered") {
+        console.log(
+          kleur.green("Compte créé. Connecte-toi avec login;motdepasse."),
+        );
+      } else if (!message.ok) {
+        console.error(
+          kleur.red(`Authentification refusée : ${message.code}`),
+        );
+      }
+      break;
+
+    case "server-hello":
+    case "server-group-created":
+    case "server-group-joined":
+    case "server-group-invited":
+    case "server-group-unbanned":
+      console.log(kleur.green(message.msg));
+      break;
+
+    case "server-error":
+      console.error(kleur.red(message.msg));
+      break;
+
+    case "server-message":
+      console.log(kleur.cyan(`[Privé] <${message.sender}> ${message.msg}`));
+      break;
+
+    case "server-broadcast":
+      console.log(kleur.yellow(`[À tous] <${message.sender}> ${message.msg}`));
+      break;
+
+    case "server-clients":
+      console.log(
+        kleur.blue("Utilisateurs connectés :"),
+        message.clients.join(", "),
+      );
+      break;
+
+    case "server-history":
+      console.log(kleur.blue("Historique du compte :"));
+
+      for (const item of message.items) {
+        console.log(
+          kleur.cyan(
+            `[${item.date}] <${item.sender || "inconnu"}> ${item.msg || ""}`,
+          ),
+        );
+      }
+      break;
+
+    case "server-goodbye":
+      console.log(kleur.green(message.msg));
+      client.end();
+      break;
+
+    case "server-groups":
+      console.log(
+        kleur.blue("Groupes disponibles :"),
+        message.groups.join(", "),
+      );
+      break;
+
+    case "server-group-left":
+    case "server-group-kicked":
+      console.log(kleur.yellow(message.msg));
+      break;
+
+    case "server-group-banned":
+      console.log(kleur.red(message.msg));
+      break;
+
+    case "server-members":
+      console.log(
+        kleur.blue(`Membres de ${message.group} :`),
+        message.members.join(", "),
+      );
+      break;
+
+    case "server-group-message":
+      console.log(
+        kleur.cyan(`[${message.group}] <${message.sender}> ${message.msg}`),
+      );
+      break;
+
+    case "server-group-messages":
+      console.log(kleur.blue(`Historique de ${message.group} :`));
+
+      for (const item of message.messages) {
+        console.log(
+          kleur.cyan(
+            `[${item.date || "date inconnue"}] <${item.sender}> ${item.msg}`,
+          ),
+        );
+      }
+      break;
+
+    case "server-group-invitation":
+      console.log(kleur.magenta(message.msg));
+      break;
+
+    case "server-group-states":
+      console.log(kleur.blue(`Événements de ${message.group} :`));
+
+      for (const event of message.states) {
+        console.log(kleur.yellow(JSON.stringify(event)));
+      }
+      break;
+
+    default:
+      console.error(kleur.red(`Action serveur inconnue : ${message.action}`));
+  }
+}
+
+// Réception avec cadrage : le tampon garde le fragment incomplet
+// entre deux morceaux TCP, seules les lignes complètes sont lues.
+let pending = "";
+
 client.on("data", (chunk) => {
-  const lines = chunk.toString("utf8").split("\n");
+  pending += chunk.toString("utf8");
+
+  const lines = pending.split("\n");
+  pending = lines.pop();
 
   for (const line of lines) {
     if (line.trim() === "") {
@@ -89,111 +218,9 @@ client.on("data", (chunk) => {
     }
 
     try {
-      const message = JSON.parse(line);
-
-      if (message.action === "auth-result") {
-        if (message.ok) {
-          if (message.code === "authenticated") {
-            console.log(kleur.green("Authentification réussie."));
-          } else if (message.code === "registered") {
-            console.log(
-              kleur.green(
-                "Compte créé. Connecte-toi avec login;motdepasse.",
-              ),
-            );
-          }
-        } else {
-          console.error(
-            kleur.red(`Authentification refusée : ${message.code}`),
-          );
-        }
-      } else if (message.action === "server-hello") {
-        console.log(kleur.green(message.msg));
-      } else if (message.action === "server-error") {
-        console.error(kleur.red(message.msg));
-      } else if (message.action === "server-message") {
-        console.log(
-          kleur.cyan(`[Privé] <${message.sender}> ${message.msg}`),
-        );
-      } else if (message.action === "server-broadcast") {
-        console.log(
-          kleur.yellow(`[À tous] <${message.sender}> ${message.msg}`),
-        );
-      } else if (message.action === "server-clients") {
-        console.log(
-          kleur.blue("Utilisateurs connectés :"),
-          message.clients.join(", "),
-        );
-      } else if (message.action === "server-history") {
-        console.log(kleur.blue("Historique du compte :"));
-
-        for (const item of message.items) {
-          console.log(
-            kleur.cyan(
-              `[${item.date}] <${item.sender || "inconnu"}> ${item.msg || ""}`,
-            ),
-          );
-        }
-      } else if (message.action === "server-goodbye") {
-        console.log(kleur.green(message.msg));
-        client.end();
-      } else if (message.action === "server-group-created") {
-        console.log(kleur.green(message.msg));
-      } else if (message.action === "server-groups") {
-        console.log(
-          kleur.blue("Groupes disponibles :"),
-          message.groups.join(", "),
-        );
-      } else if (message.action === "server-group-joined") {
-        console.log(kleur.green(message.msg));
-      } else if (message.action === "server-group-left") {
-        console.log(kleur.yellow(message.msg));
-      } else if (message.action === "server-members") {
-        console.log(
-          kleur.blue(`Membres de ${message.group} :`),
-          message.members.join(", "),
-        );
-      } else if (message.action === "server-group-message") {
-        console.log(
-          kleur.cyan(
-            `[${message.group}] <${message.sender}> ${message.msg}`,
-          ),
-        );
-      } else if (message.action === "server-group-messages") {
-        console.log(kleur.blue(`Historique de ${message.group} :`));
-
-        for (const item of message.messages) {
-          console.log(
-            kleur.cyan(
-              `[${item.date || "date inconnue"}] <${item.sender}> ${item.msg}`,
-            ),
-          );
-        }
-      } else if (message.action === "server-group-invited") {
-        console.log(kleur.green(message.msg));
-      } else if (message.action === "server-group-invitation") {
-        console.log(kleur.magenta(message.msg));
-      } else if (message.action === "server-group-kicked") {
-        console.log(kleur.yellow(message.msg));
-      } else if (message.action === "server-group-banned") {
-        console.log(kleur.red(message.msg));
-      } else if (message.action === "server-group-unbanned") {
-        console.log(kleur.green(message.msg));
-      } else if (message.action === "server-group-states") {
-        console.log(kleur.blue(`Événements de ${message.group} :`));
-
-        for (const event of message.states) {
-          console.log(kleur.yellow(JSON.stringify(event)));
-        }
-      } else {
-        console.error(
-          kleur.red(`Action serveur inconnue : ${message.action}`),
-        );
-      }
+      afficherMessage(JSON.parse(line));
     } catch (error) {
-      console.error(
-        kleur.red(`Message TLS invalide : ${error.message}`),
-      );
+      console.error(kleur.red(`Message TLS invalide : ${error.message}`));
     }
   }
 });
@@ -207,181 +234,28 @@ client.on("close", () => {
   rl.close();
 });
 
-// Repère : commandes utilisateur.
-rl.on("line", (line) => {
-  const parts = line.split(";");
-  const command = parts[0].trim();
+// ------------------------------------------------------------------
+// 3. Saisie des commandes
+// ------------------------------------------------------------------
+// Même traduction que client.js, via commands.js : une seule
+// définition des commandes pour les deux clients.
 
-  if (command === "q") {
+rl.on("line", (line) => {
+  if (line.trim() === "q") {
     send(buildClientQuit(name));
     client.end();
     rl.close();
     return;
   }
 
-  // Inscription d'un compte.
-  if (command === "register") {
-    const password = parts.slice(1).join(";").trim();
+  try {
+    const message = parseCommand(line, name);
 
-    if (!password) {
-      console.log("Usage : register;motdepasse");
-    } else {
-      send({
-        action: "register",
-        name,
-        password,
-      });
+    if (message !== null) {
+      send(message);
     }
-
-    rl.prompt();
-    return;
-  }
-
-  // Connexion à un compte.
-  if (command === "login") {
-    const password = parts.slice(1).join(";").trim();
-
-    if (!password) {
-      console.log("Usage : login;motdepasse");
-    } else {
-      send({
-        action: "auth",
-        name,
-        password,
-      });
-    }
-
-    rl.prompt();
-    return;
-  }
-
-  // Historique du compte authentifié.
-  if (command === "history") {
-    send(buildClientHistory(50));
-    rl.prompt();
-    return;
-  }
-
-  if (command === "ls") {
-    send(buildClientListClients(name));
-  } else if (command === "s") {
-    const destination = parts[1]?.trim();
-    const text = parts.slice(2).join(";").trim();
-
-    if (!destination || !text) {
-      console.log("Usage : s;destinataire;message");
-    } else {
-      send(buildClientSend(name, destination, text));
-    }
-  } else if (command === "b") {
-    const text = parts.slice(1).join(";").trim();
-
-    if (!text) {
-      console.log("Usage : b;message");
-    } else {
-      send(buildClientBroadcast(name, text));
-    }
-  } else if (command === "cg") {
-    const groupName = parts[1]?.trim();
-
-    if (!groupName) {
-      console.log("Usage : cg;nom_du_groupe");
-    } else {
-      send(buildClientCreateGroup(name, groupName));
-    }
-  } else if (command === "groups") {
-    send(buildClientListGroups(name));
-  } else if (command === "j") {
-    const groupName = parts[1]?.trim();
-
-    if (!groupName) {
-      console.log("Usage : j;nom_du_groupe");
-    } else {
-      send(buildClientJoinGroup(name, groupName));
-    }
-  } else if (command === "members") {
-    const groupName = parts[1]?.trim();
-
-    if (!groupName) {
-      console.log("Usage : members;nom_du_groupe");
-    } else {
-      send(buildClientListMembers(name, groupName));
-    }
-  } else if (command === "leave") {
-    const groupName = parts[1]?.trim();
-
-    if (!groupName) {
-      console.log("Usage : leave;nom_du_groupe");
-    } else {
-      send(buildClientLeaveGroup(name, groupName));
-    }
-  } else if (command === "bg") {
-    const groupName = parts[1]?.trim();
-    const text = parts.slice(2).join(";").trim();
-
-    if (!groupName || !text) {
-      console.log("Usage : bg;nom_du_groupe;message");
-    } else {
-      send(buildClientGroupBroadcast(name, groupName, text));
-    }
-  } else if (command === "messages") {
-    const groupName = parts[1]?.trim();
-
-    if (!groupName) {
-      console.log("Usage : messages;nom_du_groupe");
-    } else {
-      send(buildClientListGroupMessages(name, groupName));
-    }
-  } else if (command === "invite") {
-    const groupName = parts[1]?.trim();
-    const destination = parts[2]?.trim();
-
-    if (!groupName || !destination) {
-      console.log("Usage : invite;nom_du_groupe;utilisateur");
-    } else {
-      send(buildClientInvite(name, groupName, destination));
-    }
-  } else if (command === "kick") {
-    const groupName = parts[1]?.trim();
-    const destination = parts[2]?.trim();
-    const reason = parts.slice(3).join(";").trim() || "aucune raison";
-
-    if (!groupName || !destination) {
-      console.log("Usage : kick;groupe;utilisateur;raison");
-    } else {
-      send(buildClientKick(name, groupName, destination, reason));
-    }
-  } else if (command === "ban") {
-    const groupName = parts[1]?.trim();
-    const destination = parts[2]?.trim();
-    const reason = parts.slice(3).join(";").trim() || "aucune raison";
-
-    if (!groupName || !destination) {
-      console.log("Usage : ban;groupe;utilisateur;raison");
-    } else {
-      send(buildClientBan(name, groupName, destination, reason));
-    }
-  } else if (command === "unban") {
-    const groupName = parts[1]?.trim();
-    const destination = parts[2]?.trim();
-
-    if (!groupName || !destination) {
-      console.log("Usage : unban;groupe;utilisateur");
-    } else {
-      send(buildClientUnban(name, groupName, destination));
-    }
-  } else if (command === "states") {
-    const groupName = parts[1]?.trim();
-
-    if (!groupName) {
-      console.log("Usage : states;nom_du_groupe");
-    } else {
-      send(buildClientListGroupStates(name, groupName));
-    }
-  } else {
-    console.log(
-      "Commande inconnue. Utilisez register;motdepasse, login;motdepasse, history, ls, s;dest;message, b;message, q, cg;groupe, groups, j;groupe, members;groupe ou leave;groupe.",
-    );
+  } catch (error) {
+    console.log(error.message);
   }
 
   rl.prompt();
