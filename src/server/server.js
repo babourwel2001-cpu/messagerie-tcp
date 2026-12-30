@@ -12,7 +12,7 @@
 //   1. Imports et petites fonctions partagées.
 //   2. createServer : état du serveur et ouverture de la base.
 //   3. Par connexion : négociation, authentification, envois protégés.
-//   4. Réception des données : cadrage, canal, actions métier.
+//   4. Réception des données : cadrage, canal, puis commandes.js.
 //   5. Fermeture, arrêt du serveur, démarrage manuel.
 
 const net = require("node:net");
@@ -25,44 +25,18 @@ const auth = require("./auth");
 // exactement le même format.
 const {
   buildServerAuthResult,
-  buildServerHistory,
   buildServerKey,
   buildServerError,
-  buildServerMessage,
-  buildServerBroadcast,
-  buildServerGroupCreated,
-  buildServerGroups,
-  buildServerGroupJoined,
-  buildServerMembers,
-  buildServerGroupLeft,
-  buildServerGroupMessages,
-  buildServerGroupMessage,
-  buildServerGroupInvited,
-  buildServerGroupInvitation,
-  buildServerGroupKicked,
-  buildServerGroupBanned,
-  buildServerGroupUnbanned,
-  buildServerGroupStates,
 } = require("../common/messages");
+
+// Traitement des actions métier, messagerie et groupes.
+const { traiterCommande } = require("./commandes");
 
 // Module des groupes : son état est remis à zéro à chaque création
 // de serveur, pour que les tests partent d'un état neuf.
 const groupsModule = require("./groups");
 
-const {
-  createGroupForUser,
-  joinGroupForUser,
-  leaveGroupForUser,
-  getMembersForUser,
-  postGroupMessageForUser,
-  getGroupMessagesForUser,
-  inviteUserToGroup,
-  moderateGroupMember,
-  unbanUserFromGroup,
-  getGroupStatesForUser,
-  listGroupNames,
-  disconnectUserFromGroups,
-} = groupsModule;
+const { disconnectUserFromGroups } = groupsModule;
 
 // Négociation ECDH, dérivation HKDF, enveloppes protégées et cadrage.
 const {
@@ -431,371 +405,17 @@ function createServer({ dbFile } = {}) {
               continue;
             }
 
-            // ------------------------------------------------------
-            // Messagerie de base
-            // ------------------------------------------------------
-
-            // Liste les utilisateurs connectés.
-            if (message.action === "client-list-clients") {
-              const names = [...clients.keys()].sort((a, b) =>
-                a.localeCompare(b),
-              );
-
-              envoyerProtege({ action: "server-clients", clients: names });
-              continue;
-            }
-
-            // Historique du compte authentifié, limité à 50 entrées.
-            // Une panne de base ne doit pas couper la session :
-            // on répond par une erreur et on continue.
-            if (message.action === "history") {
-              const limit = Number.isInteger(message.limit)
-                ? Math.min(Math.max(message.limit, 1), 50)
-                : 50;
-
-              try {
-                const rows = await database.listMessages(userId, limit);
-
-                const items = rows.map((row) => ({
-                  date: row.created_at,
-                  kind: row.kind,
-                  ...JSON.parse(row.body),
-                }));
-
-                envoyerProtege(buildServerHistory(items));
-              } catch (error) {
-                console.error(`Historique indisponible : ${error.message}`);
-
-                if (!socket.destroyed) {
-                  envoyerProtege(buildServerError("Historique indisponible."));
-                }
-              }
-
-              continue;
-            }
-
-            // Message privé à un autre utilisateur connecté.
-            // Le message est aussi enregistré dans l'historique
-            // du compte expéditeur, sans bloquer l'envoi si
-            // l'enregistrement échoue.
-            if (message.action === "client-send") {
-              if (
-                typeof message.dest !== "string" ||
-                message.dest.trim() === ""
-              ) {
-                envoyerProtege(buildServerError("Destinataire invalide."));
-                continue;
-              }
-
-              if (
-                typeof message.msg !== "string" ||
-                message.msg.trim() === ""
-              ) {
-                envoyerProtege(buildServerError("Message vide ou invalide."));
-                continue;
-              }
-
-              const destinationName = message.dest.trim();
-              const destinationSession = clients.get(destinationName);
-
-              if (!destinationSession) {
-                envoyerProtege(
-                  buildServerError(`Utilisateur ${destinationName} introuvable.`),
-                );
-                continue;
-              }
-
-              envoyerProtegeA(
-                destinationSession,
-                buildServerMessage(username, message.msg),
-              );
-
-              database
-                .addMessage(
-                  userId,
-                  "private",
-                  JSON.stringify(buildServerMessage(username, message.msg)),
-                )
-                .catch((error) => {
-                  console.error(`Erreur d'enregistrement : ${error.message}`);
-                });
-
-              continue;
-            }
-
-            // Diffusion à tous les utilisateurs connectés,
-            // expéditeur compris, chacun avec sa propre enveloppe.
-            if (message.action === "client-broadcast") {
-              if (
-                typeof message.msg !== "string" ||
-                message.msg.trim() === ""
-              ) {
-                envoyerProtege(buildServerError("Message vide ou invalide."));
-                continue;
-              }
-
-              const messageDiffusion = buildServerBroadcast(
-                username,
-                message.msg,
-              );
-
-              for (const sessionDestinataire of clients.values()) {
-                envoyerProtegeA(sessionDestinataire, messageDiffusion);
-              }
-
-              database
-                .addMessage(
-                  userId,
-                  "broadcast",
-                  JSON.stringify(messageDiffusion),
-                )
-                .catch((error) => {
-                  console.error(`Erreur d'enregistrement : ${error.message}`);
-                });
-
-              continue;
-            }
-
-            // Départ volontaire : on répond, puis on ferme proprement.
-            if (message.action === "client-quit") {
-              envoyerProtege({
-                action: "server-goodbye",
-                msg: `Au revoir ${username}`,
-              });
-
-              socket.end();
-              continue;
-            }
-
-            // ------------------------------------------------------
-            // Groupes
-            // ------------------------------------------------------
-            // La logique et les droits vivent dans groups.js.
-            // Ici, on traduit l'action en appel, puis le résultat
-            // en message serveur. Une erreur de règle devient un
-            // server-error, sans fermer la connexion.
-
-            // Crée un groupe, le créateur en est membre et modérateur.
-            if (message.action === "cgroupe") {
-              const result = createGroupForUser(message.group, username);
-
-              if (result.error) {
-                envoyerProtege(buildServerError(result.error));
-                continue;
-              }
-
-              envoyerProtege(
-                buildServerGroupCreated(username, result.group.name),
-              );
-              continue;
-            }
-
-            // Liste les groupes existants.
-            if (message.action === "groups") {
-              envoyerProtege(buildServerGroups(listGroupNames()));
-              continue;
-            }
-
-            // Rejoint un groupe, sauf si banni ou déjà membre.
-            if (message.action === "join") {
-              const result = joinGroupForUser(message.group, username);
-
-              if (result.error) {
-                envoyerProtege(buildServerError(result.error));
-                continue;
-              }
-
-              envoyerProtege(
-                buildServerGroupJoined(username, result.group.name),
-              );
-              continue;
-            }
-
-            // Liste les membres, réservé aux membres du groupe.
-            if (message.action === "members") {
-              const result = getMembersForUser(message.group, username);
-
-              if (result.error) {
-                envoyerProtege(buildServerError(result.error));
-                continue;
-              }
-
-              envoyerProtege(
-                buildServerMembers(result.group.name, result.members),
-              );
-              continue;
-            }
-
-            // Quitte un groupe.
-            if (message.action === "leave") {
-              const result = leaveGroupForUser(message.group, username);
-
-              if (result.error) {
-                envoyerProtege(buildServerError(result.error));
-                continue;
-              }
-
-              envoyerProtege(
-                buildServerGroupLeft(username, result.group.name),
-              );
-              continue;
-            }
-
-            // Message dans un groupe : livré aux membres connectés,
-            // chacun avec sa propre enveloppe protégée.
-            if (message.action === "gbroadcast") {
-              const result = postGroupMessageForUser(
-                message.group,
-                username,
-                message.msg,
-              );
-
-              if (result.error) {
-                envoyerProtege(buildServerError(result.error));
-                continue;
-              }
-
-              const messageGroupe = buildServerGroupMessage(
-                result.message.sender,
-                result.groupName,
-                result.message.msg,
-              );
-
-              for (const memberName of result.members) {
-                const sessionMembre = clients.get(memberName);
-
-                if (sessionMembre) {
-                  envoyerProtegeA(sessionMembre, messageGroupe);
-                }
-              }
-
-              continue;
-            }
-
-            // Historique des messages d'un groupe, membres seulement.
-            if (message.action === "msgs") {
-              const result = getGroupMessagesForUser(message.group, username);
-
-              if (result.error) {
-                envoyerProtege(buildServerError(result.error));
-                continue;
-              }
-
-              envoyerProtege(
-                buildServerGroupMessages(result.groupName, result.messages),
-              );
-              continue;
-            }
-
-            // Invitation par le créateur. L'invité connecté reçoit
-            // aussi une notification dans son canal.
-            if (message.action === "invite") {
-              const result = inviteUserToGroup(
-                message.group,
-                username,
-                message.dest,
-              );
-
-              if (result.error) {
-                envoyerProtege(buildServerError(result.error));
-                continue;
-              }
-
-              envoyerProtege(
-                buildServerGroupInvited(
-                  username,
-                  result.groupName,
-                  result.destination,
-                ),
-              );
-
-              const destinationSession = clients.get(result.destination);
-
-              if (destinationSession) {
-                envoyerProtegeA(
-                  destinationSession,
-                  buildServerGroupInvitation(username, result.groupName),
-                );
-              }
-
-              continue;
-            }
-
-            // Modération par le créateur : kick retire, ban retire
-            // et empêche de rejoindre ou d'être invité à nouveau.
-            if (message.action === "kick" || message.action === "ban") {
-              const result = moderateGroupMember(
-                message.group,
-                username,
-                message.dest,
-                message.reason,
-                message.action,
-              );
-
-              if (result.error) {
-                envoyerProtege(buildServerError(result.error));
-                continue;
-              }
-
-              const reponse =
-                message.action === "ban"
-                  ? buildServerGroupBanned(
-                      username,
-                      result.groupName,
-                      result.destination,
-                      result.reason,
-                    )
-                  : buildServerGroupKicked(
-                      username,
-                      result.groupName,
-                      result.destination,
-                      result.reason,
-                    );
-
-              envoyerProtege(reponse);
-              continue;
-            }
-
-            // Lève un bannissement, créateur seulement.
-            if (message.action === "unban") {
-              const result = unbanUserFromGroup(
-                message.group,
-                username,
-                message.dest,
-              );
-
-              if (result.error) {
-                envoyerProtege(buildServerError(result.error));
-                continue;
-              }
-
-              envoyerProtege(
-                buildServerGroupUnbanned(
-                  username,
-                  result.groupName,
-                  result.destination,
-                ),
-              );
-              continue;
-            }
-
-            // Journal des événements du groupe, membres seulement.
-            if (message.action === "states") {
-              const result = getGroupStatesForUser(message.group, username);
-
-              if (result.error) {
-                envoyerProtege(buildServerError(result.error));
-                continue;
-              }
-
-              envoyerProtege(
-                buildServerGroupStates(result.groupName, result.states),
-              );
-              continue;
-            }
-
-            // Action inconnue : erreur propre, connexion conservée.
-            envoyerProtege(buildServerError("Action inconnue."));
+            // Action métier : messagerie et groupes, voir commandes.js.
+            await traiterCommande({
+              message,
+              username,
+              userId,
+              clients,
+              envoyerProtege,
+              envoyerProtegeA,
+              fermerConnexion: () => socket.end(),
+              estDetruite: () => socket.destroyed,
+            });
           } catch (error) {
             // Enveloppe altérée, rejouée ou illisible : on ferme
             // avant d'exécuter la moindre commande.
