@@ -2672,8 +2672,8 @@ de vrais serveurs et de vraies sockets, et le hachage bcrypt est volontairement 
 
 | Élément | État |
 |---|---|
-| TP 05 : écriture sur socket saturée (`write()` retourne `false`, événement `drain`) | Reporté |
-| TP 05 : échec du hachage bcrypt, horloge simulée pour le délai de négociation | Reporté |
+| TP 05 : écriture sur socket saturée (`write()` retourne `false`, événement `drain`) | Fait, file d'envoi bornée par connexion, `src/server/envoi.js` |
+| TP 05 : échec du hachage bcrypt, horloge simulée pour le délai de négociation | Fait, voir `test/integration/erreurs.test.js` |
 | TP 06 : couverture avec c8 | Fait, voir section 33 |
 | TP 07 : livraison et mise à jour finale du README | À faire en commun |
 ---
