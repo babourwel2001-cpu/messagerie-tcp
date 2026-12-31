@@ -19,13 +19,25 @@ Ce projet est pédagogique et ne doit pas être exposé directement
 sur Internet.
 
 Les sections 1 à 17 décrivent le socle de messagerie des parties
-précédentes. Certaines vérifications et harmonisations y restent
-à réaliser.
+précédentes. La partie 3, authentification par mot de passe et
+canal chiffré ECDH, HKDF, AES et HMAC, est documentée à partir de
+la section 18. La partie 5, cadrage TCP, tests, pannes contrôlées
+et couverture, est terminée : 125 tests Mocha et 62 tests
+`node:test`, couverture globale de 90,59 % de lignes, vérifiés
+depuis un clone propre le 31 décembre 2026.
 
-La partie 3 est en cours de développement et est documentée à partir
-de la section 18. À ce stade, les premiers tests ECDH locaux passent,
-mais ni l’authentification par mot de passe ni le canal chiffré
-ne sont intégrés à la messagerie.
+Lancement rapide :
+
+```bash
+npm ci
+npm run server
+npm run client -- --name alice
+npm run client -- --name alice --ui
+```
+
+L'option `--ui` lance l'interface plein écran blessed, sur le même
+client et le même canal protégé. La commande `aide` liste les
+commandes disponibles.
 
 ---
 
@@ -50,7 +62,8 @@ Les bibliothèques utilisées par le client comprennent notamment
 messagerie-tcp/
 ├── src/
 │   ├── client/
-│   │   ├── client.js        client texte, canal protégé ECDH
+│   │   ├── client.js        client, canal protégé ECDH, --ui plein écran
+│   │   ├── interface.js     affichage texte ou plein écran blessed
 │   │   ├── client-tls.js    client texte, variante TLS
 │   │   └── commands.js      traduction des commandes tapées
 │   ├── common/
@@ -61,6 +74,7 @@ messagerie-tcp/
 │   └── server/
 │       ├── server.js        réseau, sessions, négociation, authentification
 │       ├── commandes.js     actions métier des sessions authentifiées
+│       ├── envoi.js         file d'envoi bornée, pression inverse
 │       ├── server-tls.js    variante TLS du serveur
 │       ├── groups.js        règles des groupes
 │       ├── auth.js          inscription et connexion des comptes
@@ -2702,14 +2716,15 @@ la couverture globale passée au-dessus de 90 % de lignes. Si la couverture pass
 
 ### Parties non testées, assumées et documentées
 
-- `src/client/client.js` et `src/client/client-tls.js` sont exclus
-  du calcul : ce sont des programmes interactifs qui lisent le
-  clavier, ils ne se lancent pas dans des tests automatisés. La
-  logique des commandes client, elle, est testée via
-  `src/client/commands.js`. L'ancien essai d'interface plein écran
-  blessed, `client-ui.js`, a été retiré le 31 décembre 2026 : il
-  parlait l'ancien protocole en clair, l'interface blessed sera
-  portée sur `client.js`, avec le canal protégé.
+- `src/client/client.js`, `src/client/client-tls.js` et
+  `src/client/interface.js` sont exclus du calcul : ce sont des
+  programmes interactifs qui lisent le clavier, ils ne se lancent
+  pas dans des tests automatisés. La logique des commandes client,
+  elle, est testée via `src/client/commands.js`. L'ancien essai
+  d'interface plein écran blessed, `client-ui.js`, a été retiré le
+  31 décembre 2026 : il parlait l'ancien protocole en clair.
+  L'interface blessed vit maintenant dans `interface.js`, portée
+  sur le vrai client protégé, option `--ui`.
 - `src/server/server-tls.js`, la variante TLS du serveur, est
   testé en intégration depuis le 31 décembre 2026
   (`test/integration/server-tls.test.js`) : refus avant
@@ -2727,5 +2742,6 @@ Le premier rapport c8 a montré que deux refus d'invitation de
 utilisateur déjà membre et inviter un utilisateur banni. Deux tests
 ont été ajoutés dans `test/unit-groups.test.js` ; ils vérifient le
 message d'erreur exact, donc la règle de sécurité, pas seulement
-l'exécution des lignes. La couverture de `groups.js` est passée de
-86,31 % à 88,07 % de lignes.
+l'exécution des lignes. La couverture de `groups.js` est alors
+passée de 86,31 % à 88,07 % de lignes, puis à 94,5 % avec les
+tests ajoutés ensuite.
