@@ -1926,6 +1926,7 @@ tout en ajoutant la persistance des comptes et des messages.
 | `src/common/messages.js` | Messages d’authentification et d’historique |
 | `src/common/protocol.js` | Actions `register`, `auth`, `auth-result` et `history` |
 | `src/server/server.js` | Intégration de l’authentification et de l’historique |
+| `src/client/interface.js` | Affichage texte ou plein écran blessed |
 | `src/client/client.js` | Commandes d’inscription, de connexion et d’historique |
 
 
@@ -2652,8 +2653,8 @@ Exécution du 31 décembre 2026 (`npm test`) :
 
 | Indicateur | Mocha | `node:test` |
 |---|---:|---:|
-| Tests exécutés | 119 | 62 |
-| Tests réussis | 119 | 62 |
+| Tests exécutés | 125 | 62 |
+| Tests réussis | 125 | 62 |
 | Tests échoués | 0 | 0 |
 
 La durée totale est d'environ une minute : les tests d'intégration ouvrent
@@ -2714,7 +2715,7 @@ la couverture globale passée au-dessus de 90 % de lignes. Si la couverture pass
   (`test/integration/server-tls.test.js`) : refus avant
   authentification, inscription, connexion, diffusion, message
   privé, groupe avec invitation, historique du compte. Sa
-  couverture est de 72,1 % de lignes, la globale de 90,34 %.
+  couverture est de 72,1 % de lignes, la globale de 90,59 %.
 - Les lignes de démarrage manuel de `src/server/server.js` ne sont
   pas exécutées par les tests, qui créent le serveur sans écouter
   immédiatement.
