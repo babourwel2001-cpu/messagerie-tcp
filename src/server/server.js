@@ -50,6 +50,9 @@ const {
 
 const { validateClientKey } = require("../common/negociation");
 
+// File d'envoi bornée par connexion, pression inverse TCP.
+const { creerFileEnvoi } = require("./envoi");
+
 // ------------------------------------------------------------------
 // 1. Petites fonctions partagées
 // ------------------------------------------------------------------
@@ -77,9 +80,11 @@ function creerCompteurSequence() {
   };
 }
 
-// Envoi d'un message JSON encodé en enveloppe cadrée sur la socket.
-function send(socket, message) {
-  socket.write(encoderEnveloppe(message));
+// Envoi d'un message JSON encodé en enveloppe cadrée, via la file
+// bornée de la connexion : un client lent ne fait pas gonfler la
+// mémoire du serveur, voir envoi.js.
+function send(fileEnvoi, message) {
+  fileEnvoi.envoyer(encoderEnveloppe(message));
 }
 
 // ------------------------------------------------------------------
@@ -123,6 +128,9 @@ function createServer({ dbFile } = {}) {
 
   const server = net.createServer((socket) => {
     connexions.add(socket);
+
+    // File d'envoi bornée, propre à cette connexion.
+    const fileEnvoi = creerFileEnvoi(socket);
     socket.on("close", () => connexions.delete(socket));
 
     const address = `${socket.remoteAddress}:${socket.remotePort}`;
@@ -197,7 +205,7 @@ function createServer({ dbFile } = {}) {
         JSON.stringify(message),
       );
 
-      send(socket, enveloppe);
+      send(fileEnvoi, enveloppe);
     }
 
     // Inscription et connexion sur le canal protégé.
@@ -262,6 +270,7 @@ function createServer({ dbFile } = {}) {
 
         clients.set(username, {
           socket,
+          fileEnvoi,
           clesSession,
           sequenceServeur,
         });
@@ -297,7 +306,7 @@ function createServer({ dbFile } = {}) {
         JSON.stringify(message),
       );
 
-      send(clientSession.socket, enveloppe);
+      send(clientSession.fileEnvoi, enveloppe);
     }
 
     console.error(`CONNECTED from ${address}`);
@@ -343,7 +352,7 @@ function createServer({ dbFile } = {}) {
               secretPartage.fill(0);
               secretPartage = null;
 
-              send(socket, buildServerKey(echange.publicKey, echange.nonce));
+              send(fileEnvoi, buildServerKey(echange.publicKey, echange.nonce));
 
               etatNegociation = "canal-actif";
               clearTimeout(delaiNegociation);
