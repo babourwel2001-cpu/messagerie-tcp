@@ -3,6 +3,7 @@ const net = require("node:net");
 const { once } = require("node:events");
 const sinon = require("sinon");
 
+const bcrypt = require("bcrypt");
 const database = require("../../src/server/database");
 const { ClientTest, verifierRienOuvert } = require("./client");
 const { lancerServeur, ouvrirClients, reconnecter, commande, barriere, recus, sonder } = require("./lancer");
@@ -93,6 +94,53 @@ describe("Pannes et délais contrôlés avec Sinon", function () {
       assert.deepEqual((await barriere(alice)).clients, ["alice"]);
 
       await alice.fermer();
+    });
+  });
+
+  describe("échec du hachage bcrypt", function () {
+    it("register : hachage en échec, erreur générique, aucun compte, puis réussite une fois rétabli", async function () {
+      const faux = sinon.stub(bcrypt, "hash").rejects(new Error("bcrypt indisponible"));
+
+      const client = await ClientTest.connecter({ port, nom: "alice" });
+      await client.negocier();
+
+      const echec = await client.demander({ action: "register", name: "alice", password: "motdepasse-alice" }, "auth-result");
+      assert.deepEqual(echec, { action: "auth-result", ok: false, code: "server-error" });
+      assert.equal(faux.callCount, 1);
+      assert.equal(client.ferme, false);
+
+      faux.restore();
+
+      // Aucun compte n'a été créé pendant la panne : l'inscription réussit.
+      const succes = await client.demander({ action: "register", name: "alice", password: "motdepasse-alice" }, "auth-result");
+      assert.deepEqual(succes, { action: "auth-result", ok: true, code: "registered" });
+
+      await client.fermer();
+    });
+
+    it("auth : vérification en échec, erreur générique, aucune session, puis connexion réussie", async function () {
+      const { alice } = await ouvrirClients(port, ["alice"]);
+      await alice.fermer();
+
+      const faux = sinon.stub(bcrypt, "compare").rejects(new Error("bcrypt indisponible"));
+
+      const client = await ClientTest.connecter({ port, nom: "alice" });
+      await client.negocier();
+
+      const echec = await client.demander({ action: "auth", name: "alice", password: "motdepasse-alice" }, "auth-result");
+      assert.deepEqual(echec, { action: "auth-result", ok: false, code: "server-error" });
+      assert.equal(client.ferme, false);
+
+      // Session inchangée : toujours pas authentifié.
+      client.envoyer({ action: "client-list-clients" });
+      assert.equal((await client.attendre("server-error")).msg, "Client non enregistré.");
+
+      faux.restore();
+
+      const succes = await client.demander({ action: "auth", name: "alice", password: "motdepasse-alice" }, "auth-result");
+      assert.deepEqual(succes, { action: "auth-result", ok: true, code: "authenticated" });
+
+      await client.fermer();
     });
   });
 
