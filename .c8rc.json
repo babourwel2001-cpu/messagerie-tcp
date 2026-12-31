@@ -12,8 +12,8 @@
     "html"
   ],
   "check-coverage": true,
-  "lines": 70,
-  "branches": 75,
-  "functions": 80,
-  "statements": 70
+  "lines": 85,
+  "branches": 80,
+  "functions": 90,
+  "statements": 85
 }
