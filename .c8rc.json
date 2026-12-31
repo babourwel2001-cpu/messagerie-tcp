@@ -5,7 +5,8 @@
   ],
   "exclude": [
     "src/client/client.js",
-    "src/client/client-tls.js"
+    "src/client/client-tls.js",
+    "src/client/interface.js"
   ],
   "reporter": [
     "text",
