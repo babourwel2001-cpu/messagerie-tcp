@@ -1,11 +1,15 @@
 // Intégration du serveur TLS : vrai serveur, vrais clients TLS.
 //
-// Le certificat de développement de certs/ est utilisé des deux
-// côtés, le client le vérifie comme le vrai client-tls.js.
+// Un certificat auto-signé temporaire est généré pour le test,
+// le client le vérifie comme le vrai client-tls.js. Aucune
+// dépendance à certs/, ignoré par Git : le clone propre passe.
 // La base est en mémoire, neuve pour ce fichier.
 
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const tls = require("node:tls");
 const { once } = require("node:events");
 
@@ -13,8 +17,28 @@ const { createServer } = require("../../src/server/server-tls");
 const database = require("../../src/server/database");
 const { parseCommand } = require("../../src/client/commands");
 
-const KEY = fs.readFileSync("certs/server-key.pem");
-const CERT = fs.readFileSync("certs/server-cert.pem");
+// Certificat de test généré à la volée dans un dossier temporaire.
+function genererCertificatTest() {
+  const dossier = fs.mkdtempSync(path.join(os.tmpdir(), "messagerie-tls-"));
+  const keyPath = path.join(dossier, "key.pem");
+  const certPath = path.join(dossier, "cert.pem");
+
+  execFileSync("openssl", [
+    "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+    "-keyout", keyPath,
+    "-out", certPath,
+    "-days", "1",
+    "-subj", "/CN=localhost",
+    "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1",
+  ], { stdio: "ignore" });
+
+  return {
+    key: fs.readFileSync(keyPath),
+    cert: fs.readFileSync(certPath),
+  };
+}
+
+const { key: KEY, cert: CERT } = genererCertificatTest();
 
 // Petit client TLS de test : envoie des objets, attend des actions
 // précises, jamais « un peu de temps ».
