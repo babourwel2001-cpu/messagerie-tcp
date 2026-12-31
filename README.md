@@ -48,22 +48,30 @@ Les bibliothèques utilisées par le client comprennent notamment
 
 ```text
 messagerie-tcp/
-messagerie-tcp/
 ├── src/
 │   ├── client/
-│   │   ├── client.js
-│   │   ├── client-ui.js
-│   │   └── msg.json
+│   │   ├── client.js        client texte, canal protégé ECDH
+│   │   ├── client-tls.js    client texte, variante TLS
+│   │   └── commands.js      traduction des commandes tapées
 │   ├── common/
-│   │   ├── messages.js
-│   │   └── protocol.js
+│   │   ├── crypto.js        ECDH, HKDF, AES, HMAC, cadrage, bcrypt
+│   │   ├── messages.js      constructeurs des messages du protocole
+│   │   ├── negociation.js   validation stricte du premier message
+│   │   └── protocol.js      noms des actions du protocole
 │   └── server/
-│       ├── server.js
-│       └── groups.js
+│       ├── server.js        réseau, sessions, négociation, authentification
+│       ├── commandes.js     actions métier des sessions authentifiées
+│       ├── server-tls.js    variante TLS du serveur
+│       ├── groups.js        règles des groupes
+│       ├── auth.js          inscription et connexion des comptes
+│       └── database.js      persistance SQLite
 ├── test/
-│   └── ecdh-lab.test.js
+│   ├── *.test.js            tests unitaires et propriétés
+│   └── integration/         vrais serveurs, vrais clients, pannes
+├── certs/                   certificat et clé de développement TLS
 ├── package.json
 ├── package-lock.json
+├── .c8rc.json               configuration de la couverture
 ├── README.md
 └── .gitignore
 ```
@@ -2640,12 +2648,12 @@ un test, qui réussit de nouveau une fois le code restauré.
 
 ### Résultat observé
 
-Exécution du 29 novembre 2026 sur la branche fusionnée (`npm test`) :
+Exécution du 31 décembre 2026 (`npm test`) :
 
 | Indicateur | Mocha | `node:test` |
 |---|---:|---:|
-| Tests exécutés | 112 | 24 |
-| Tests réussis | 112 | 24 |
+| Tests exécutés | 119 | 62 |
+| Tests réussis | 119 | 62 |
 | Tests échoués | 0 | 0 |
 
 La durée totale est d'environ une minute : les tests d'intégration ouvrent
@@ -2666,7 +2674,7 @@ de vrais serveurs et de vraies sockets, et le hachage bcrypt est volontairement 
 |---|---|
 | TP 05 : écriture sur socket saturée (`write()` retourne `false`, événement `drain`) | Reporté |
 | TP 05 : échec du hachage bcrypt, horloge simulée pour le délai de négociation | Reporté |
-| TP 06 : couverture avec c8 | Reporté |
+| TP 06 : couverture avec c8 | Fait, voir section 33 |
 | TP 07 : livraison et mise à jour finale du README | À faire en commun |
 ---
 
@@ -2686,21 +2694,27 @@ versionné.
 
 La configuration vit dans `.c8rc.json`. Tous les fichiers de `src/`
 sont inclus, y compris ceux qu'aucun test ne charge. Les seuils
-minimaux sont : 70 % de lignes et d'instructions, 75 % de branches,
-80 % de fonctions. Si la couverture passe sous ces seuils,
+minimaux sont : 85 % de lignes et d'instructions, 80 % de branches,
+90 % de fonctions. Ils ont été relevés le 31 décembre 2026, une fois
+la couverture globale passée au-dessus de 90 % de lignes. Si la couverture passe sous ces seuils,
 `npm run test:coverage` échoue.
 
 ### Parties non testées, assumées et documentées
 
-- `src/client/client.js`, `src/client/client-tls.js` et
-  `src/client/client-ui.js` sont exclus du calcul : ce sont des
-  programmes interactifs qui lisent le clavier et dessinent l'écran,
-  ils ne se lancent pas dans des tests automatisés. La logique des
-  commandes client, elle, est testée via `src/client/commands.js`.
-- `src/server/server-tls.js` reste volontairement visible dans le
-  rapport, à 0 % pour l'instant : c'est une variante TLS du serveur
-  que nous gardons et que nous testerons prochainement. Les seuils
-  seront relevés à ce moment-là.
+- `src/client/client.js` et `src/client/client-tls.js` sont exclus
+  du calcul : ce sont des programmes interactifs qui lisent le
+  clavier, ils ne se lancent pas dans des tests automatisés. La
+  logique des commandes client, elle, est testée via
+  `src/client/commands.js`. L'ancien essai d'interface plein écran
+  blessed, `client-ui.js`, a été retiré le 31 décembre 2026 : il
+  parlait l'ancien protocole en clair, l'interface blessed sera
+  portée sur `client.js`, avec le canal protégé.
+- `src/server/server-tls.js`, la variante TLS du serveur, est
+  testé en intégration depuis le 31 décembre 2026
+  (`test/integration/server-tls.test.js`) : refus avant
+  authentification, inscription, connexion, diffusion, message
+  privé, groupe avec invitation, historique du compte. Sa
+  couverture est de 72,1 % de lignes, la globale de 90,34 %.
 - Les lignes de démarrage manuel de `src/server/server.js` ne sont
   pas exécutées par les tests, qui créent le serveur sans écouter
   immédiatement.
